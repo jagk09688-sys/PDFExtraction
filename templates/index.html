@@ -209,9 +209,9 @@
         <form action="/extract" method="post" enctype="multipart/form-data">
             <!-- PDF Upload -->
             <div class="form-group">
-                <label for="pdf-file">📄 Floorplan PDF</label>
-                <input type="file" id="pdf-file" name="pdf" accept="application/pdf" required>
-                <p class="help-text">Upload your floorplan as a PDF file (max 10 MB)</p>
+                <label for="pdf-file">📄 Floorplan PDF or image</label>
+                <input type="file" id="pdf-file" name="pdf" accept="application/pdf,.pdf,.prn,image/png,image/jpeg,image/tiff,image/bmp,image/webp" required>
+                <p class="help-text">Upload your floorplan as a PDF, scan or photo (PNG, JPG, TIFF, or a .prn "print to file" PDF; max 50 MB). Scanned and rotated plans are read with OCR.</p>
                 <label for="page-number">PDF page to analyze</label>
                 <input type="number" id="page-number" name="page_number" min="1" value="1" required>
                 <p class="help-text">For multi-page PDFs, select the page containing the floor plan.</p>
@@ -258,8 +258,9 @@
             <!-- Hosted AI Option -->
             <div class="form-group" style="margin-top: 30px;">
                 <div class="checkbox-group">
-                    <input type="checkbox" id="use-ai" name="use_ai" value="1">
-                    <label for="use-ai">
+                    <input type="checkbox" id="use-ai" name="use_ai" value="1" {% if not ai_available %}disabled{% endif %}>
+                    <label for="use-ai"{% if not ai_available %} style="opacity: 0.55;"{% endif %}>
+                        {% if not ai_available %}<span class="help-text" style="display: block; color: #8a6d3b;">Not available: no OpenAI key is configured. Room dimensions are still read with local OCR.</span>{% endif %}
                         🤖 <strong>AI-assisted room extraction (OpenAI)</strong>
                         <span class="help-text" style="display: block; margin-top: 4px;">
                             Only when checked, the selected page image is sent to OpenAI. This may incur API charges.

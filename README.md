@@ -101,7 +101,7 @@ python labelme_to_masks.py --images dataset/images --annotations labelme_json --
 
 ### Web App Settings
 
-- `MAX_PDF_SIZE_MB`: Maximum PDF upload size (default: 10 MB)
+- `MAX_PDF_SIZE_MB`: Maximum PDF upload size (default: 50 MB)
 - `PDF_DPI`: PDF conversion resolution (default: 200)
 - `FLASK_DEBUG`: Enable development debug mode (default: `False`)
 - `FLASK_HOST` and `FLASK_PORT`: WSGI listener address (defaults: `127.0.0.1:5000`)

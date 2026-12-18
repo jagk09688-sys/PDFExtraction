@@ -28,7 +28,7 @@ class Config:
 
     # PDF Processing
     PDF_DPI = int(os.getenv("PDF_DPI", 200))
-    MAX_PDF_SIZE = int(os.getenv("MAX_PDF_SIZE_MB", 10)) * 1024 * 1024
+    MAX_PDF_SIZE = int(os.getenv("MAX_PDF_SIZE_MB", 50)) * 1024 * 1024
     PDF_TIMEOUT = int(os.getenv("PDF_TIMEOUT_SECONDS", 30))
 
     # Room Detection
