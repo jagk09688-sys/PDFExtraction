@@ -60,6 +60,7 @@
         }
 
         .form-group input[type="text"],
+        .form-group select,
         .form-group input[type="file"] {
             width: 100%;
             padding: 12px 15px;
@@ -230,8 +231,11 @@
             <div class="two-column">
                 <div class="form-group">
                     <label for="roll-width">Roll Width (m)</label>
-                    <input type="text" id="roll-width" name="roll_width" value="3.66">
-                    <p class="help-text">Standard: 3.66m</p>
+                    <select id="roll-width" name="roll_width">
+                        <option value="3.66" selected>3.66 m</option>
+                        <option value="4.0">4.00 m</option>
+                    </select>
+                    <p class="help-text">You can switch width on the results page too</p>
                 </div>
                 <div class="form-group">
                     <label for="waste-pct">Waste %</label>
@@ -285,6 +289,8 @@
             <!-- Submit -->
             <button type="submit" class="submit-btn">🚀 Analyze Floorplan</button>
         </form>
+
+        <p style="text-align:center; margin-top: 18px;"><a href="/calculator">No drawing? Open the carpet calculator and type the room sizes →</a></p>
 
         <!-- Info Box -->
         <div class="info-box">

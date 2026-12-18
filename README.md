@@ -151,6 +151,19 @@ The web app requires `pixels_per_meter` for every upload. It no longer silently 
 - **Tile Calculation**: Computes number of tiles needed based on tile size
 - **Interactive Editing**: Drag vertices to adjust detected polygons in real-time
 
+### Carpet Calculator (linear metres)
+
+Every results page has a carpet calculator, and `/calculator` opens it without an upload.
+
+- Rooms read from the plan are filled in; correct any size and add rooms the reader missed.
+  Hard-floor rooms (bath, ensuite, kitchen, garage…) start unticked. Values like `3600` are read as millimetres.
+- Pick a **3.66 m** or **4.00 m** roll (or any other width). Totals for both standard widths are shown side by side.
+- `carpet_layout.py` plans the cuts: rooms wider than the roll get full drops plus an infill strip running the
+  same way, and robes, hallways and infills are cut from offcuts beside shorter pieces before a new drop starts.
+- Shows linear metres to order (including a trim allowance per drop, default 100 mm), net metres, waste %, a
+  room-by-room comparison and the full cut list, which can be downloaded as CSV.
+- API: `POST /api/carpet_plan` with `{"rooms": [{"name", "length_m", "width_m", "include"}], "roll_width_m": 3.66, "trim_m": 0.1}`.
+
 ### Quality Improvements
 
 - Proper error logging with timestamps

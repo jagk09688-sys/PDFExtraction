@@ -1,0 +1,246 @@
+<!-- Carpet linear-metre calculator. Expects: carpet_rooms, roll_width, roll_widths, trim_m -->
+<style>
+  .cc { margin: 22px 0; padding: 18px; border: 1px solid #d5dae3; border-radius: 10px; background: #fbfcfe; }
+  .cc h3 { margin: 0 0 6px 0; color: #12305a; }
+  .cc .cc-help { color: #555; margin: 0 0 12px 0; font-size: 14px; }
+  .cc .cc-controls { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; margin-bottom: 12px; }
+  .cc .cc-controls label { font-weight: 600; margin-right: 6px; }
+  .cc .cc-roll label { font-weight: 500; margin-right: 12px; cursor: pointer; }
+  .cc table { width: 100%; border-collapse: collapse; background: #fff; }
+  .cc th { background: #12305a; color: #fff; text-align: left; padding: 7px 8px; font-size: 13px; }
+  .cc td { border-bottom: 1px solid #e3e7ee; padding: 5px 8px; font-size: 14px; }
+  .cc td input[type=text], .cc td input[type=number] { width: 100%; padding: 5px 6px; border: 1px solid #c9d0db; border-radius: 4px; font-size: 14px; }
+  .cc td.num { text-align: right; white-space: nowrap; }
+  .cc tr.cc-off td { color: #999; }
+  .cc tr.cc-review td { background: #fff8e1; }
+  .cc tr.cc-missing td { background: #fdecea; }
+  .cc .cc-remove { background: none; border: none; color: #b3261e; cursor: pointer; font-size: 16px; }
+  .cc .cc-buttons { margin: 10px 0 16px 0; display: flex; gap: 10px; flex-wrap: wrap; }
+  .cc .cc-buttons button { padding: 8px 14px; border-radius: 6px; border: 1px solid #12305a; background: #fff; color: #12305a; cursor: pointer; }
+  .cc .cc-buttons button.primary { background: #12305a; color: #fff; }
+  .cc .cc-totals { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+  .cc .cc-card { flex: 1 1 200px; padding: 12px 14px; border-radius: 8px; background: #eef2f8; border: 2px solid transparent; }
+  .cc .cc-card.selected { border-color: #12305a; background: #e3eaf6; }
+  .cc .cc-card .big { font-size: 26px; font-weight: 700; color: #12305a; }
+  .cc .cc-card small { color: #555; display: block; margin-top: 3px; }
+  .cc .cc-error { color: #b3261e; font-weight: 600; }
+  .cc details summary { cursor: pointer; font-weight: 600; margin: 6px 0; }
+</style>
+
+<div class="cc" id="carpetCalc">
+  <h3>🧮 Carpet calculator – linear metres</h3>
+  <p class="cc-help">
+    Rooms read from the plan are filled in below. <strong>Check every size against the drawing</strong>,
+    correct anything misread, and add rooms the reader missed (hallways, robes, landings).
+    Sizes are wall to wall in metres; values like 3600 are read as millimetres.
+  </p>
+
+  <div class="cc-controls">
+    <div class="cc-roll">
+      <label>Roll width:</label>
+      {% for w in roll_widths %}
+      <label><input type="radio" name="ccRoll" value="{{ w }}" {% if (roll_width|float - w)|abs < 0.001 %}checked{% endif %}> {{ '%.2f'|format(w) }} m</label>
+      {% endfor %}
+      <label><input type="radio" name="ccRoll" value="custom" {% if roll_width|float not in roll_widths %}checked{% endif %}> other:</label>
+      <input type="number" id="ccRollCustom" step="0.01" min="0.5" max="6" style="width: 80px;" value="{{ roll_width }}">
+    </div>
+    <div>
+      <label for="ccTrim">Trim per drop (m):</label>
+      <input type="number" id="ccTrim" step="0.01" min="0" max="1" style="width: 80px;" value="{{ trim_m }}">
+    </div>
+  </div>
+
+  <div class="table-wrapper">
+    <table id="ccTable">
+      <thead><tr><th style="width:60px;">Carpet</th><th>Room</th><th style="width:120px;">Length (m)</th><th style="width:120px;">Width (m)</th><th style="width:90px;">Area (m²)</th><th>Laid as</th><th style="width:40px;"></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="cc-buttons">
+    <button type="button" id="ccAdd">+ Add room</button>
+    <button type="button" id="ccCsv" class="primary">Download cut list (CSV)</button>
+  </div>
+
+  <p id="ccError" class="cc-error"></p>
+  <div class="cc-totals" id="ccTotals"></div>
+  <details id="ccDropsBox"><summary>Cut list – drops and pieces</summary><div class="table-wrapper"><table id="ccDrops"><thead><tr><th>Drop</th><th>Run (m)</th><th>Incl. trim (m)</th><th>Pieces (across × along, m)</th></tr></thead><tbody></tbody></table></div></details>
+</div>
+
+<script>
+(function () {
+  const STANDARD = {{ roll_widths|list|tojson }};
+  const initialRooms = {{ carpet_rooms|tojson }};
+  const tbody = document.querySelector('#ccTable tbody');
+  let plans = {};
+
+  function parseSize(value) {
+    if (value === null || value === undefined) return null;
+    const text = String(value).trim().replace(',', '.');
+    if (!text) return null;
+    let n = parseFloat(text);
+    if (!isFinite(n) || n <= 0) return null;
+    if (n > 50) n = n / 1000;  // 3600 → 3.6 m
+    return n;
+  }
+  function fmt(n, d = 2) { return (n === null || n === undefined) ? '—' : Number(n).toFixed(d); }
+
+  function addRow(room) {
+    room = room || {name: '', length_m: null, width_m: null, include: true};
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input type="checkbox" class="cc-inc"></td>
+      <td><input type="text" class="cc-name" placeholder="Room name"></td>
+      <td><input type="text" class="cc-len" inputmode="decimal" placeholder="e.g. 4.2"></td>
+      <td><input type="text" class="cc-wid" inputmode="decimal" placeholder="e.g. 3.1"></td>
+      <td class="num cc-area">—</td>
+      <td class="cc-how">—</td>
+      <td><button type="button" class="cc-remove" title="Remove room">✕</button></td>`;
+    tr.querySelector('.cc-inc').checked = room.include !== false;
+    tr.querySelector('.cc-name').value = room.name || '';
+    tr.querySelector('.cc-len').value = room.length_m ?? '';
+    tr.querySelector('.cc-wid').value = room.width_m ?? '';
+    if (room.needs_review) tr.classList.add('cc-review');
+    // A carpet-type room read without a size ticks itself once both sizes are typed.
+    if (room.include === false && room.carpet_like && !(room.length_m && room.width_m)) tr.dataset.autoTick = '1';
+    tr.querySelector('.cc-inc').addEventListener('change', () => { delete tr.dataset.autoTick; });
+    tr.querySelector('.cc-remove').addEventListener('click', () => { tr.remove(); schedule(); });
+    tr.querySelectorAll('input').forEach(el => el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', schedule));
+    tbody.appendChild(tr);
+    return tr;
+  }
+
+  function rollWidth() {
+    const picked = document.querySelector('input[name=ccRoll]:checked');
+    if (!picked || picked.value === 'custom') return parseFloat(document.getElementById('ccRollCustom').value);
+    return parseFloat(picked.value);
+  }
+
+  function collect() {
+    const rooms = [];
+    tbody.querySelectorAll('tr').forEach((tr, i) => {
+      const len = parseSize(tr.querySelector('.cc-len').value);
+      const wid = parseSize(tr.querySelector('.cc-wid').value);
+      if (tr.dataset.autoTick && len && wid) { tr.querySelector('.cc-inc').checked = true; delete tr.dataset.autoTick; }
+      const inc = tr.querySelector('.cc-inc').checked;
+      const name = tr.querySelector('.cc-name').value.trim() || `Room ${i + 1}`;
+      tr.querySelector('.cc-area').textContent = (len && wid) ? fmt(len * wid) : '—';
+      tr.classList.toggle('cc-off', !inc);
+      tr.classList.toggle('cc-missing', inc && !(len && wid));
+      tr.dataset.name = name;
+      rooms.push({name, length_m: len, width_m: wid, include: inc && !!(len && wid)});
+    });
+    return rooms;
+  }
+
+  let timer = null;
+  function schedule() { clearTimeout(timer); timer = setTimeout(calculate, 250); }
+
+  async function fetchPlan(rooms, width, trim) {
+    const res = await fetch('/api/carpet_plan', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({rooms, roll_width_m: width, trim_m: trim}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Calculation failed');
+    return data;
+  }
+
+  async function calculate() {
+    const err = document.getElementById('ccError');
+    err.textContent = '';
+    const rooms = collect();
+    const width = rollWidth();
+    const trim = parseFloat(document.getElementById('ccTrim').value) || 0;
+    if (!(width >= 0.5 && width <= 6)) { err.textContent = 'Enter a roll width between 0.5 and 6 m.'; return; }
+    const missing = rooms.filter((r, i) => tbody.rows[i].querySelector('.cc-inc').checked && !r.include).length;
+    if (missing) err.textContent = `${missing} ticked room(s) have no size yet and are not counted (shown in red).`;
+    const widths = Array.from(new Set([...STANDARD, width]));
+    try {
+      const results = await Promise.all(widths.map(w => fetchPlan(rooms, w, trim)));
+      plans = {};
+      widths.forEach((w, i) => { plans[w] = results[i]; });
+      render(width);
+    } catch (e) { err.textContent = e.message; }
+  }
+
+  function render(width) {
+    const plan = plans[width];
+    // The plan lists counted rooms in table order, so match rows by position.
+    let k = 0;
+    tbody.querySelectorAll('tr').forEach(tr => {
+      const inc = tr.querySelector('.cc-inc').checked && tr.querySelector('.cc-area').textContent !== '—';
+      const row = inc ? plan.rooms[k++] : null;
+      tr.querySelector('.cc-how').textContent = inc ? (row ? row.laid_as : '—') : 'not carpeted';
+    });
+
+    const totals = document.getElementById('ccTotals');
+    totals.innerHTML = '';
+    Object.keys(plans).map(Number).sort((a, b) => a - b).forEach(w => {
+      const p = plans[w];
+      const card = document.createElement('div');
+      card.className = 'cc-card' + (Math.abs(w - width) < 1e-6 ? ' selected' : '');
+      const title = document.createElement('div');
+      title.textContent = `${w.toFixed(2)} m roll`;
+      title.style.fontWeight = '600';
+      const big = document.createElement('div');
+      big.className = 'big';
+      big.textContent = `${fmt(p.total_lm)} lm`;
+      const small = document.createElement('small');
+      small.textContent = `to order incl. trim · net ${fmt(p.net_lm)} lm · ${p.drop_count} drops · `
+        + `${fmt(p.floor_area_m2)} m² floor · ${fmt(p.waste_pct, 1)}% waste · room-by-room ${fmt(p.room_by_room_lm)} lm`;
+      card.append(title, big, small);
+      card.style.cursor = 'pointer';
+      card.addEventListener('click', () => selectWidth(w));
+      totals.appendChild(card);
+    });
+
+    const dropsBody = document.querySelector('#ccDrops tbody');
+    dropsBody.innerHTML = '';
+    plan.drops.forEach(d => {
+      const tr = document.createElement('tr');
+      const pieces = d.pieces.map(p => `${p.label} ${fmt(p.across_m)} × ${fmt(p.along_m, 3)}`).join('; ');
+      [d.drop, fmt(d.run_m, 3), fmt(d.run_with_trim_m, 3), pieces].forEach((v, i) => {
+        const td = document.createElement('td');
+        td.textContent = v;
+        if (i === 1 || i === 2) td.className = 'num';
+        tr.appendChild(td);
+      });
+      dropsBody.appendChild(tr);
+    });
+  }
+
+  function selectWidth(w) {
+    const radio = Array.from(document.querySelectorAll('input[name=ccRoll]')).find(r => r.value !== 'custom' && Math.abs(parseFloat(r.value) - w) < 1e-6);
+    if (radio) radio.checked = true;
+    else { document.querySelector('input[name=ccRoll][value=custom]').checked = true; document.getElementById('ccRollCustom').value = w; }
+    if (plans[w]) render(w); else schedule();
+  }
+
+  function csvCell(v) { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
+  document.getElementById('ccCsv').addEventListener('click', () => {
+    const width = rollWidth();
+    const plan = plans[width];
+    if (!plan) return;
+    const lines = [['Carpet cut list'], ['Roll width (m)', plan.roll_width_m], ['Trim per drop (m)', plan.trim_per_drop_m],
+      ['Total to order (lm)', plan.total_lm], ['Net (lm)', plan.net_lm], ['Floor area (m2)', plan.floor_area_m2],
+      ['Waste (%)', plan.waste_pct], [], ['Room', 'Length (m)', 'Width (m)', 'Area (m2)', 'Laid as']];
+    plan.rooms.forEach(r => lines.push([r.name, r.length_m, r.width_m, r.area_m2, r.laid_as]));
+    lines.push([], ['Drop', 'Run (m)', 'Run incl. trim (m)', 'Piece', 'Across (m)', 'Along (m)']);
+    plan.drops.forEach(d => d.pieces.forEach((p, i) => lines.push([i ? '' : d.drop, i ? '' : d.run_m, i ? '' : d.run_with_trim_m, p.label, p.across_m, p.along_m])));
+    const blob = new Blob([lines.map(l => l.map(csvCell).join(',')).join('\n')], {type: 'text/csv'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `carpet_cut_list_${width.toFixed(2)}m.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  document.getElementById('ccAdd').addEventListener('click', () => { addRow().querySelector('.cc-name').focus(); });
+  document.querySelectorAll('input[name=ccRoll]').forEach(r => r.addEventListener('change', schedule));
+  document.getElementById('ccRollCustom').addEventListener('input', () => { document.querySelector('input[name=ccRoll][value=custom]').checked = true; schedule(); });
+  document.getElementById('ccTrim').addEventListener('input', schedule);
+
+  (initialRooms.length ? initialRooms : [{}, {}, {}]).forEach(r => addRow(r.name !== undefined ? r : null));
+  calculate();
+})();
+</script>

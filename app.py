@@ -22,6 +22,7 @@ from floorplan_text import (
 )
 from ocr_room_labels import extract_room_text, extract_text_with_rapidocr, ocr_engine_available
 from room_dimensions import extract_room_dimensions, summarise_rooms
+from carpet_layout import STANDARD_ROLL_WIDTHS, DEFAULT_TRIM_M, plan_carpet, rooms_from_schedule
 
 # Try to import pymupdf for PDF conversion without Poppler
 try:
@@ -716,6 +717,9 @@ def extract():
                     ocr_review_items=ocr_review_items,
                     room_schedule=room_schedule,
                     room_schedule_summary=room_schedule_summary,
+                    carpet_rooms=rooms_from_schedule(room_schedule),
+                    roll_widths=STANDARD_ROLL_WIDTHS,
+                    trim_m=DEFAULT_TRIM_M,
                     ai_unavailable_notice=ai_unavailable_notice,
                     room_extraction_error=failure_message,
                 ), 422
@@ -828,6 +832,9 @@ def extract():
             ocr_review_items=ocr_review_items,
             room_schedule=room_schedule,
             room_schedule_summary=room_schedule_summary,
+            carpet_rooms=rooms_from_schedule(room_schedule),
+            roll_widths=STANDARD_ROLL_WIDTHS,
+            trim_m=DEFAULT_TRIM_M,
             ai_unavailable_notice=ai_unavailable_notice,
             ai_assisted=ai_assisted,
             total_room_area_m2=round(total_room_area_m2, 3),
@@ -909,6 +916,51 @@ def api_room_dimensions():
         'summary': summarise_rooms(all_rooms),
         'pages': pages,
     })
+
+
+def _roll_width_from(value, default=None):
+    try:
+        width = float(value)
+    except (TypeError, ValueError):
+        return default if default is not None else Config.DEFAULT_ROLL_WIDTH
+    return width if 0.5 <= width <= 6 else (default if default is not None else Config.DEFAULT_ROLL_WIDTH)
+
+
+@app.route('/calculator')
+def calculator():
+    """Carpet calculator without an upload: type the room sizes in."""
+    return render_template(
+        'calculator.html',
+        carpet_rooms=[],
+        roll_width=Config.DEFAULT_ROLL_WIDTH,
+        roll_widths=STANDARD_ROLL_WIDTHS,
+        trim_m=DEFAULT_TRIM_M,
+    )
+
+
+@app.route('/api/carpet_plan', methods=['POST'])
+def api_carpet_plan():
+    """Linear metres of broadloom for a list of rooms.
+
+    JSON body: {"rooms": [{"name", "length_m", "width_m", "include"}],
+    "roll_width_m": 3.66 | 4.0 | any width in metres, "trim_m": 0.1}
+    """
+    data = request.get_json(silent=True) or {}
+    rooms = data.get('rooms')
+    if not isinstance(rooms, list):
+        return jsonify({'error': 'Send "rooms" as a list of {name, length_m, width_m}.'}), 400
+    if len(rooms) > 500:
+        return jsonify({'error': 'Too many rooms (max 500).'}), 400
+    try:
+        roll = float(data.get('roll_width_m', Config.DEFAULT_ROLL_WIDTH))
+        trim = float(data.get('trim_m', DEFAULT_TRIM_M))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Roll width and trim must be numbers.'}), 400
+    if not 0.5 <= roll <= 6:
+        return jsonify({'error': 'Roll width must be between 0.5 and 6 metres.'}), 400
+    if not 0 <= trim <= 1:
+        return jsonify({'error': 'Trim must be between 0 and 1 metre.'}), 400
+    return jsonify(plan_carpet(rooms, roll, trim))
 
 
 @app.route('/save_corrections', methods=['POST'])
