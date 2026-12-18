@@ -29,6 +29,32 @@ _ROOM_WORD_RE = re.compile(
 )
 
 
+_EXTRA_TEXT_RE = re.compile(
+    r"^\s*[-~]?\d{1,2}\s*[.,\-]\s*\d{1,3}\s*m?\s*$"      # wall length: 3.66, 3-87
+    r"|\d\s*[x×X*]\s*\d"                                 # size pair: 3.0 x 3.5
+    r"|^\s*\d{3,5}\s*(?:mm)?\s*$",                       # millimetres: 3600
+    re.IGNORECASE,
+)
+
+
+def _useful_extra_text(text: str) -> bool:
+    return bool(_EXTRA_TEXT_RE.search(text) or _ROOM_WORD_RE.search(text))
+
+
+def _axis_box(points) -> tuple[float, float, float, float]:
+    xs = [float(p[0]) for p in points]
+    ys = [float(p[1]) for p in points]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _box_overlap(a, b) -> float:
+    """Intersection over the smaller box, so a fragment inside a word counts."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return ix * iy / smaller if smaller > 0 else 0.0
+
+
 def ocr_engine_available() -> bool:
     """Return whether a supported OCR package is importable."""
     for module_name in ("rapidocr", "rapidocr_onnxruntime", "surya", "paddleocr"):
@@ -45,6 +71,7 @@ def extract_text_with_rapidocr(
     roi: tuple[int, int, int, int] | None = None,
     max_dimension: int = 3000,
     rotation_hint: int | None = None,
+    include_other_rotations: bool = True,
 ):
     """Extract text and quadrilateral boxes with the CPU-friendly RapidOCR engine."""
     global _rapid_ocr_engine
@@ -110,6 +137,7 @@ def extract_text_with_rapidocr(
         best_items = []
         best_score = float("-inf")
         best_rotation = 0
+        rotation_results = []
         # The sheet orientation does not guarantee the drawing orientation:
         # architectural plans are often printed sideways on portrait pages.
         # Score all four rotations using room vocabulary and dimension cues.
@@ -166,14 +194,35 @@ def extract_text_with_rapidocr(
             # Room vocabulary is a strong orientation clue; confidence and
             # text count provide a stable tie-break for other drawing text.
             score = room_hits * 100 + dimension_hits * 8 + confidence_total + len(items) * 0.05
+            rotation_results.append(items)
             if score > best_score:
                 best_items = items
                 best_score = score
                 best_rotation = quarter_turns * 90
 
-        for item in best_items:
+        # Hand-drawn plans mix writing directions (wall lengths written up the
+        # side of a room). Keep confident readings from the other rotations
+        # when they look like measurements or room names and do not overlap
+        # text already read in the main orientation.
+        extra_items = []
+        if include_other_rotations:
+            kept_boxes = [_axis_box(item["bbox"]) for item in best_items]
+            for items in rotation_results:
+                if items is best_items:
+                    continue
+                for item in items:
+                    if (item.get("confidence") or 0) < 0.9 or not _useful_extra_text(item["text"]):
+                        continue
+                    box = _axis_box(item["bbox"])
+                    if any(_box_overlap(box, other) > 0.2 for other in kept_boxes):
+                        continue
+                    kept_boxes.append(box)
+                    extra_items.append(item)
+
+        result_items = best_items + extra_items
+        for item in result_items:
             item["selected_page_rotation"] = best_rotation
-        return best_items
+        return result_items
     except Exception as exc:
         print(f"RapidOCR failed: {exc}")
         return []

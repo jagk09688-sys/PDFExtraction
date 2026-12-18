@@ -201,13 +201,18 @@ def test_extract_returns_ai_rooms_and_excludes_wet_rooms_from_totals(
     assert "checked" not in bathroom_row
 
 
-def test_ai_extraction_without_api_key_fails_before_processing(monkeypatch):
+def test_ai_extraction_without_api_key_falls_back_to_local_ocr(monkeypatch, tmp_path):
+    monkeypatch.setattr(floorplan_app, "OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(floorplan_app.Config, "OPENAI_API_KEY", "")
+    image = Image.new("RGB", (500, 400), "white")
     monkeypatch.setattr(
         floorplan_app,
-        "convert_pdf_to_images",
-        lambda *_args, **_kwargs: pytest.fail("PDF should not be processed"),
+        "analyze_floorplan_page",
+        lambda *_args, **_kwargs: pytest.fail("OpenAI must not be called without a key"),
     )
+    monkeypatch.setattr(floorplan_app, "convert_pdf_to_images", lambda *_a, **_k: [image])
+    monkeypatch.setattr(floorplan_app, "collect_page_text", lambda *_a, **_k: [])
+    monkeypatch.setattr(floorplan_app, "detect_rooms", lambda *_args: (np.asarray(image), []))
 
     response = floorplan_app.app.test_client().post(
         "/extract",
@@ -218,10 +223,8 @@ def test_ai_extraction_without_api_key_fails_before_processing(monkeypatch):
         content_type="multipart/form-data",
     )
 
-    assert response.status_code == 503
-    assert response.get_json()["error"] == (
-        "AI analysis is unavailable. Set OPENAI_API_KEY in your environment or .env file."
-    )
+    assert response.status_code == 200
+    assert "no OpenAI key is configured" in response.get_data(as_text=True)
 
 
 def test_upload_without_ai_checkbox_does_not_call_openai(monkeypatch, tmp_path):

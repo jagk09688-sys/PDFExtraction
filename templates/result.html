@@ -423,6 +423,11 @@
                 {{ room_extraction_error }}
             </p>
             {% endif %}
+            {% if ai_unavailable_notice %}
+            <p style="margin-bottom: 16px; padding: 12px; border-radius: 6px; background: #fff3cd; color: #664d03;">
+                {{ ai_unavailable_notice }}
+            </p>
+            {% endif %}
             {% if ai_assisted %}
             <p style="margin-bottom: 16px; padding: 12px; border-radius: 6px; background: #fff3cd; color: #664d03;">
                 OpenAI analyzed this page. Room boundaries and carpet selections are AI drafts; verify every outline and checkbox.
@@ -439,6 +444,50 @@
             </p>
             {% else %}
             <p style="margin-bottom: 16px; color: #555;">OCR recognized {{ ocr_item_count }} text items. Check the displayed labels and printed dimensions against the plan before using them.</p>
+            {% endif %}
+            {% if room_schedule %}
+            <div style="margin-bottom: 22px;">
+                <h3 style="margin-bottom: 6px;">📐 Room dimensions printed on the plan</h3>
+                <p style="margin-bottom: 10px; color: #555;">
+                    {{ room_schedule_summary.sized_room_count }} of {{ room_schedule_summary.room_count }} rooms have a readable size,
+                    totalling {{ room_schedule_summary.total_area_m2 }} m².
+                    {% if room_schedule_summary.review_count %}{{ room_schedule_summary.review_count }} highlighted row(s) need checking against the plan.{% endif %}
+                    Sizes without a printed unit are read as metres (or millimetres for values like 3600).
+                </p>
+                <div class="table-wrapper">
+                    <table class="results-table" id="roomScheduleTable">
+                        <thead>
+                            <tr><th>#</th><th>Room</th><th>Printed text</th><th>Length (m)</th><th>Width (m)</th><th>Area (m²)</th><th>Confidence</th><th>Check</th></tr>
+                        </thead>
+                        <tbody>
+                            {% for room in room_schedule %}
+                            <tr{% if room.needs_review %} style="background: #fff8e1;"{% endif %}>
+                                <td>{{ room.id }}</td>
+                                <td>{{ room.name or 'Unlabelled' }}{% if room.name_raw and room.name_raw != room.name %}<br><small>read as “{{ room.name_raw }}”</small>{% endif %}</td>
+                                <td>{{ room.dimension_text or '—' }}</td>
+                                <td>{{ room.length_m if room.length_m is not none else '—' }}</td>
+                                <td>{{ room.width_m if room.width_m is not none else '—' }}</td>
+                                <td>{{ room.area_m2 if room.area_m2 is not none else '—' }}</td>
+                                <td>{{ (room.confidence * 100)|round|int }}%</td>
+                                <td>{% if room.needs_review %}{{ room.review_reasons|reject('equalto', 'unit_inferred')|join(', ')|replace('_', ' ') or 'low confidence' }}{% else %}✓{% endif %}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <button type="button" id="downloadScheduleBtn" style="margin-top: 10px;">Download room dimensions (JSON)</button>
+                <script>
+                    document.getElementById('downloadScheduleBtn').addEventListener('click', () => {
+                        const payload = {summary: {{ room_schedule_summary|tojson }}, rooms: {{ room_schedule|tojson }}};
+                        const blob = new Blob([JSON.stringify(payload, null, 2)], {type: 'application/json'});
+                        const link = document.createElement('a');
+                        link.href = URL.createObjectURL(blob);
+                        link.download = 'room_dimensions.json';
+                        link.click();
+                        URL.revokeObjectURL(link.href);
+                    });
+                </script>
+            </div>
             {% endif %}
             {% if ocr_review_items %}
             <details style="margin-bottom: 18px;">

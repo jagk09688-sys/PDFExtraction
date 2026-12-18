@@ -21,6 +21,7 @@ from floorplan_text import (
     select_ocr_review_items,
 )
 from ocr_room_labels import extract_room_text, extract_text_with_rapidocr, ocr_engine_available
+from room_dimensions import extract_room_dimensions, summarise_rooms
 
 # Try to import pymupdf for PDF conversion without Poppler
 try:
@@ -180,6 +181,99 @@ def convert_pdf_to_images(
                 'Please reinstall: pip install --upgrade PyMuPDF'
             )
         raise
+
+
+_IMAGE_SIGNATURES = (b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'II*\x00', b'MM\x00*', b'BM', b'RIFF')
+
+
+def load_upload_page(file_bytes: bytes, page_number: int, dpi: int) -> tuple[Image.Image, bool]:
+    """Return the requested page as an RGB image and whether the upload was a PDF.
+
+    Accepts PDFs and common raster formats (PNG, JPEG, TIFF, BMP, WebP), so
+    phone photos and screenshots of plans can be processed too.
+    """
+    if file_bytes.startswith(b'%PDF-'):
+        images = convert_pdf_to_images(file_bytes, dpi=dpi, page_number=page_number)
+        if not images:
+            raise RuntimeError('PDF conversion produced no images')
+        return images[0], True
+    if not file_bytes.startswith(_IMAGE_SIGNATURES):
+        raise TypeError('Upload a PDF or an image (PNG, JPG, TIFF, BMP or WebP).')
+    image = Image.open(io.BytesIO(file_bytes))
+    frames = getattr(image, 'n_frames', 1)
+    if not 0 <= page_number < frames:
+        raise ValueError(f'Page number must be between 1 and {frames}.')
+    if frames > 1:
+        image.seek(page_number)
+    try:
+        from PIL import ImageOps
+        image = ImageOps.exif_transpose(image)
+    except Exception:
+        pass
+    return image.convert('RGB'), False
+
+
+def collect_page_text(
+    pil_img: Image.Image, pdf_bytes: bytes | None = None, page_number: int = 0
+) -> list[dict]:
+    """Native PDF text plus whole-page and drawing-focused OCR for one page."""
+    native_text_items = (
+        extract_pdf_text_items(pdf_bytes, pil_img.size, page_number) if pdf_bytes else []
+    )
+    ocr_text_items = extract_room_text(pil_img)
+    drawing_roi = find_floorplan_region(pil_img)
+    if drawing_roi is not None:
+        rotation_hint = next(
+            (
+                item.get('selected_page_rotation')
+                for item in ocr_text_items
+                if item.get('selected_page_rotation') is not None
+            ),
+            None,
+        )
+        focused_ocr_items = extract_text_with_rapidocr(
+            pil_img,
+            roi=drawing_roi,
+            max_dimension=4000,
+            rotation_hint=rotation_hint,
+        )
+        ocr_text_items = merge_text_items(ocr_text_items, focused_ocr_items)
+    logger.info(
+        'Native PDF text items=%d, OCR items=%d, drawing region=%s',
+        len(native_text_items), len(ocr_text_items), drawing_roi,
+    )
+    return merge_text_items(native_text_items, ocr_text_items)
+
+
+def fill_printed_sizes_from_schedule(rooms: list, schedule: list) -> None:
+    """Give detected room polygons the printed size whose label sits inside them."""
+    for room in rooms:
+        if room.get('printed_dimensions'):
+            continue
+        try:
+            polygon = Polygon(room['polygon'])
+        except Exception:
+            continue
+        if not polygon.is_valid or polygon.area <= 0:
+            continue
+        for entry in schedule:
+            box = entry.get('dimension_bbox')
+            if not box or entry.get('length_m') is None or entry.get('_used'):
+                continue
+            centre = Polygon([(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])]).centroid
+            if polygon.contains(centre):
+                entry['_used'] = True
+                room['printed_dimensions'] = [{
+                    'text': entry['dimension_text'],
+                    'length_m': entry['length_m'],
+                    'width_m': entry['width_m'],
+                    'source': 'room_schedule',
+                }]
+                if not room.get('room_name') and entry.get('name'):
+                    room['room_name'] = entry['name']
+                break
+    for entry in schedule:
+        entry.pop('_used', None)
 
 
 def detect_rooms(pil_img: Image.Image, min_area_px: int = None):
@@ -422,7 +516,7 @@ def draw_rooms(img_rgb: np.ndarray, rooms: list) -> np.ndarray:
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", ai_available=bool(Config.OPENAI_API_KEY))
 
 
 @app.route("/extract", methods=["POST"])
@@ -435,10 +529,15 @@ def extract():
             return jsonify({'error': 'No PDF uploaded'}), 400
 
         use_ai = _as_bool(request.form.get('use_ai'))
+        ai_unavailable_notice = None
         if use_ai and not Config.OPENAI_API_KEY:
-            return jsonify({
-                'error': 'AI analysis is unavailable. Set OPENAI_API_KEY in your environment or .env file.'
-            }), 503
+            # Fall back to local OCR + detection instead of failing the upload.
+            logger.warning('AI requested but OPENAI_API_KEY is not set; using local extraction')
+            use_ai = False
+            ai_unavailable_notice = (
+                'AI-assisted extraction was requested but no OpenAI key is configured, '
+                'so the plan was processed with local OCR instead.'
+            )
         
         # Security: check file size and extension
         if f.content_length and f.content_length > MAX_PDF_SIZE:
@@ -479,10 +578,8 @@ def extract():
         pdf_bytes = f.read(MAX_PDF_SIZE + 1)
         if len(pdf_bytes) > MAX_PDF_SIZE:
             return jsonify({'error': f'File too large (max {MAX_PDF_SIZE / 1024 / 1024:g}MB)'}), 413
-        if not pdf_bytes.startswith(b'%PDF-'):
-            return jsonify({'error': 'Uploaded file is not a valid PDF'}), 400
-        # Convert PDF pages so the selected page can be analyzed rather than
-        # silently limiting every multi-page drawing to its cover sheet.
+        # Convert the selected page (PDF) or load the image upload so the
+        # selected page can be analyzed rather than only the cover sheet.
         try:
             try:
                 requested_page = int(request.form.get("page_number", "1"))
@@ -491,10 +588,11 @@ def extract():
             if requested_page < 1:
                 return jsonify({'error': 'Page number must be at least 1.'}), 400
             page_number = requested_page - 1
-            images = convert_pdf_to_images(
-                pdf_bytes, dpi=Config.PDF_DPI, page_number=page_number
-            )
+            page_image, is_pdf = load_upload_page(pdf_bytes, page_number, Config.PDF_DPI)
+            images = [page_image]
         except Exception as e:
+            if isinstance(e, TypeError):
+                return jsonify({'error': str(e)}), 400
             if isinstance(e, ValueError) and 'Page number' in str(e):
                 return jsonify({'error': str(e)}), 400
             error_msg = str(e).lower()
@@ -520,36 +618,20 @@ def extract():
 
         # Combine selectable PDF text with OCR. Native text usually preserves
         # room names and dimensions more accurately; OCR supplies scanned plans.
-        native_text_items = extract_pdf_text_items(pdf_bytes, pil_img.size, page_number)
-        ocr_text_items = extract_room_text(pil_img)
-        drawing_roi = find_floorplan_region(pil_img)
-        if drawing_roi is not None:
-            rotation_hint = next(
-                (
-                    item.get('selected_page_rotation')
-                    for item in ocr_text_items
-                    if item.get('selected_page_rotation') is not None
-                ),
-                None,
-            )
-            focused_ocr_items = extract_text_with_rapidocr(
-                pil_img,
-                roi=drawing_roi,
-                max_dimension=4000,
-                rotation_hint=rotation_hint,
-            )
-            ocr_text_items = merge_text_items(ocr_text_items, focused_ocr_items)
-        text_items = merge_text_items(native_text_items, ocr_text_items)
+        text_items = collect_page_text(pil_img, pdf_bytes if is_pdf else None, page_number)
         ocr_available = ocr_engine_available()
         ocr_review_items = select_ocr_review_items(text_items)
+        # Room names paired with their printed sizes, independent of whether
+        # room outlines can be segmented on this page.
+        room_schedule = extract_room_dimensions(text_items, pil_img.size, image=pil_img)
+        room_schedule_summary = summarise_rooms(room_schedule)
         logger.info(
-            'OCR available=%s, native PDF text items=%d, OCR items=%d, merged items=%d',
+            'OCR available=%s, merged text items=%d, schedule rooms=%d (sized %d)',
             ocr_available,
-            len(native_text_items),
-            len(ocr_text_items),
             len(text_items),
+            room_schedule_summary['room_count'],
+            room_schedule_summary['sized_room_count'],
         )
-        logger.info('Detected drawing region: %s', drawing_roi)
 
         # Optionally use ML segmentation if requested and model available
         use_ml = _as_bool(request.form.get('use_ml'))
@@ -618,7 +700,7 @@ def extract():
                 )
                 failure_message = (
                     f'Room boundaries could not be extracted reliably: the detector found {len(rooms)} fragments '
-                    f'(limit {Config.MAX_HEURISTIC_ROOMS}). The OCR review below is available, but do not use '
+                    f'(limit {Config.MAX_HEURISTIC_ROOMS}). Room sizes printed on the plan are still listed below, but do not use '
                     'these fragments for room measurements. Try AI segmentation or correct the room outlines manually.'
                 )
                 preview_path = os.path.join(OUTPUT_DIR, 'annotated.png')
@@ -632,6 +714,9 @@ def extract():
                     ocr_available=ocr_available,
                     ocr_item_count=len(text_items),
                     ocr_review_items=ocr_review_items,
+                    room_schedule=room_schedule,
+                    room_schedule_summary=room_schedule_summary,
+                    ai_unavailable_notice=ai_unavailable_notice,
                     room_extraction_error=failure_message,
                 ), 422
         else:
@@ -641,6 +726,7 @@ def extract():
         # polygons. Keep them separate from scale-derived geometry so OCR text
         # is never confused with calibrated polygon measurements.
         rooms = attach_ocr_to_rooms(rooms, text_items)
+        fill_printed_sizes_from_schedule(rooms, room_schedule)
 
         # Compute room dimensions using min-area-rect and plan carpet strips
         ROLL_WIDTH_M = roll_width
@@ -740,6 +826,9 @@ def extract():
             ocr_available=ocr_available,
             ocr_item_count=len(text_items),
             ocr_review_items=ocr_review_items,
+            room_schedule=room_schedule,
+            room_schedule_summary=room_schedule_summary,
+            ai_unavailable_notice=ai_unavailable_notice,
             ai_assisted=ai_assisted,
             total_room_area_m2=round(total_room_area_m2, 3),
             total_carpet_area_m2=round(total_carpet_area_m2, 3),
@@ -757,6 +846,69 @@ def extract():
         logger.exception(f'Extract failed: {e}')
         return jsonify({'error': 'Processing failed'}), 500
 
+
+
+@app.route('/api/room_dimensions', methods=['POST'])
+def api_room_dimensions():
+    """Return printed room names and sizes as JSON for a PDF or image upload.
+
+    Form fields: ``pdf`` (file; PDFs and images accepted) and optional
+    ``page_number`` (1-based). Without a page number, every page is read.
+    """
+    f = request.files.get('pdf') or request.files.get('file')
+    if not f:
+        return jsonify({'error': 'No file uploaded (field "pdf")'}), 400
+    file_bytes = f.read(MAX_PDF_SIZE + 1)
+    if len(file_bytes) > MAX_PDF_SIZE:
+        return jsonify({'error': f'File too large (max {MAX_PDF_SIZE / 1024 / 1024:g}MB)'}), 413
+
+    page_value = (request.form.get('page_number') or '').strip()
+    try:
+        if page_value:
+            page_indexes = [int(page_value) - 1]
+        elif file_bytes.startswith(b'%PDF-') and FITZ_AVAILABLE:
+            with pymupdf.open(stream=file_bytes, filetype='pdf') as document:
+                page_indexes = list(range(len(document)))
+        else:
+            page_indexes = [0]
+    except ValueError:
+        return jsonify({'error': 'Page number must be a whole number.'}), 400
+    except Exception:
+        return jsonify({'error': 'Invalid or corrupted PDF file'}), 400
+
+    pages = []
+    for page_index in page_indexes:
+        try:
+            page_image, is_pdf = load_upload_page(file_bytes, page_index, Config.PDF_DPI)
+        except (TypeError, ValueError) as error:
+            return jsonify({'error': str(error)}), 400
+        except Exception as error:
+            logger.exception('Could not load page %d: %s', page_index + 1, error)
+            return jsonify({'error': 'Could not read the uploaded file'}), 400
+        text_items = collect_page_text(page_image, file_bytes if is_pdf else None, page_index)
+        rooms = extract_room_dimensions(text_items, page_image.size, image=page_image)
+        rotation = next(
+            (item.get('selected_page_rotation') for item in text_items
+             if item.get('selected_page_rotation') is not None),
+            0,
+        )
+        pages.append({
+            'page_number': page_index + 1,
+            'image_width': page_image.width,
+            'image_height': page_image.height,
+            'page_rotation': rotation,
+            'text_item_count': len(text_items),
+            'summary': summarise_rooms(rooms),
+            'rooms': rooms,
+        })
+
+    all_rooms = [room for page in pages for room in page['rooms']]
+    return jsonify({
+        'source_file': f.filename,
+        'ocr_available': ocr_engine_available(),
+        'summary': summarise_rooms(all_rooms),
+        'pages': pages,
+    })
 
 
 @app.route('/save_corrections', methods=['POST'])

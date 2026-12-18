@@ -67,6 +67,9 @@ output/
 .env
 .env.local
 
+# Regenerable OCR cache (build_room_dimension_dataset.py)
+commercial_dataset/projects/*/ocr_cache/
+
 # Temporary files
 *.tmp
 temp/

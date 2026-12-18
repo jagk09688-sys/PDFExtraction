@@ -157,6 +157,35 @@ installer worksheet during the site visit, record the final layout and actual
 joins after installation, then transfer the confirmed values into
 `installer_data.json` and `metadata.json`.
 
+## Room-dimension dataset (JSON)
+
+All plans in this dataset are scanned images (no PDF text layer), so room
+sizes are read with OCR. Build one JSON file covering every project page:
+
+```powershell
+python build_room_dimension_dataset.py
+```
+
+Output: `commercial_dataset/room_dimension_dataset.json`. Each page lists
+`rooms` (name, printed text, `length_m`/`width_m`/`area_m2`, boxes for the
+name and the size, `confidence`, `needs_review`, `review_reasons`) and the raw
+`ocr_tokens`. Each project carries its `split` (train/val, by project) and
+`verified_totals` from `DatasetExcelPdfLm.xlsx`. Rows are automatic labels
+(`label_source: auto_ocr`, `verified: false`); review flagged rows and set
+`verified: true` before treating them as ground truth. OCR is cached in each
+project's `ocr_cache/`, so re-runs after extractor changes take seconds; use
+`--refresh-ocr` to force new OCR.
+
+Two plan styles are handled: printed `name` + `A x B` labels (pairs above,
+below or on the same line, including rotated scans), and hand-drawn
+site-measure sketches where wall lengths are written along each wall. For
+sketches the drawn walls are detected and only lengths inside the same room
+are paired; a pair that matches the drawn room's proportions is trusted
+(`needs_review: false`), one that contradicts it is flagged
+`size_disagrees_with_drawing`. The printed header of the measure-sheet form
+("Stairs", "Doors", "Trims", ...) is ignored. The web app uses the same extractor for every upload and
+exposes it as JSON at `POST /api/room_dimensions` (PDF or image, all pages).
+
 ## Build a polished training set
 
 After official annotations are reviewed, build the training set with:
